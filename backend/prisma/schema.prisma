@@ -1,0 +1,778 @@
+ // Rewarded Web Platform with Marketplace - Database Schema
+// This schema defines all tables for users, wallets, offers, transactions, listings, and fraud tracking
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== ENUMS ====================
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+}
+
+enum TransactionType {
+  CREDIT
+  DEBIT
+  WITHDRAWAL
+  PURCHASE
+  REFUND
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REVERSED
+}
+
+enum OfferCompletionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ListingStatus {
+  DRAFT
+  ACTIVE
+  SOLD
+  EXPIRED
+}
+
+enum WithdrawalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum FraudSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+// Ad Network Enums (for monetization)
+enum AdNetworkType {
+  ADSENSE
+  CPA_NETWORK
+  DIRECT_SPONSOR
+  AFFILIATE
+}
+
+enum AdEventType {
+  AD_VIEW
+  AD_CLICK
+  AD_COMPLETION
+  AD_CONVERSION
+}
+
+enum RewardStatus {
+  PENDING           // Waiting for validation
+  VALIDATING        // Server-side checks in progress
+  CONFIRMED         // Validated by network
+  CREDITED          // Added to user wallet
+  REJECTED          // Failed validation
+  CLAWED_BACK       // Reversed due to fraud
+}
+
+enum AdUnitType {
+  DISPLAY_BANNER
+  VIDEO_REWARD
+  INTERSTITIAL
+  NATIVE
+  OFFER_WALL
+  SURVEY
+  APP_INSTALL
+}
+
+// ==================== USER MANAGEMENT ====================
+
+model User {
+  id                String    @id @default(uuid())
+  email             String    @unique
+  passwordHash      String?   @map("password_hash")
+  phone             String?
+  firstName         String?   @map("first_name")
+  lastName          String?   @map("last_name")
+  avatar            String?
+  
+  // OAuth
+  googleId          String?   @unique @map("google_id")
+  
+  // Verification
+  emailVerified     Boolean   @default(false) @map("email_verified")
+  emailVerifyToken  String?   @map("email_verify_token")
+  phoneVerified     Boolean   @default(false) @map("phone_verified")
+  
+  // Password Reset
+  resetToken        String?   @map("reset_token")
+  resetTokenExpiry  DateTime? @map("reset_token_expiry")
+  
+  // Status
+  role              UserRole  @default(USER)
+  status            UserStatus @default(ACTIVE)
+  
+  // Timestamps
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+  lastLoginAt       DateTime? @map("last_login_at")
+  
+  // Relations
+  wallet            Wallet?
+  listings          Listing[]
+  offerCompletions  OfferCompletion[]
+  fraudEvents       FraudEvent[]
+  devices           Device[]
+  withdrawalRequests WithdrawalRequest[]
+  refreshTokens     RefreshToken[]
+  
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@map("refresh_tokens")
+}
+
+// ==================== WALLET & TRANSACTIONS ====================
+
+model Wallet {
+  id                String   @id @default(uuid())
+  userId            String   @unique @map("user_id")
+  
+  creditsBalance    Decimal  @default(0) @map("credits_balance") @db.Decimal(12, 2)
+  pendingBalance    Decimal  @default(0) @map("pending_balance") @db.Decimal(12, 2)
+  lifetimeEarned    Decimal  @default(0) @map("lifetime_earned") @db.Decimal(12, 2)
+  lifetimeWithdrawn Decimal  @default(0) @map("lifetime_withdrawn") @db.Decimal(12, 2)
+  lifetimeSpent     Decimal  @default(0) @map("lifetime_spent") @db.Decimal(12, 2)
+  
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions      Transaction[]
+  
+  @@map("wallets")
+}
+
+model Transaction {
+  id            String            @id @default(uuid())
+  walletId      String            @map("wallet_id")
+  
+  type          TransactionType
+  amount        Decimal           @db.Decimal(12, 2)
+  balanceAfter  Decimal           @map("balance_after") @db.Decimal(12, 2)
+  
+  // Reference to source (offer completion, listing boost, withdrawal, etc.)
+  referenceType String?           @map("reference_type")
+  referenceId   String?           @map("reference_id")
+  
+  description   String?
+  status        TransactionStatus @default(COMPLETED)
+  metadata      Json?
+  
+  createdAt     DateTime          @default(now()) @map("created_at")
+  
+  wallet        Wallet            @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  listingBoost  ListingBoost?
+  
+  @@index([walletId, createdAt])
+  @@map("transactions")
+}
+
+// ==================== OFFERS & REWARDS ====================
+
+model Offer {
+  id                String   @id @default(uuid())
+  externalId        String   @map("external_id")
+  network           String   // adgate, offertoro, cpalead, etc.
+  
+  title             String
+  description       String?
+  instructions      String?
+  iconUrl           String?  @map("icon_url")
+  
+  // Payouts (in credits/currency)
+  payoutAdvertiser  Decimal  @map("payout_advertiser") @db.Decimal(12, 2)
+  payoutUser        Decimal  @map("payout_user") @db.Decimal(12, 2)
+  payoutPlatform    Decimal  @map("payout_platform") @db.Decimal(12, 2)
+  
+  category          String?
+  countries         String[] @default([])
+  requirements      String?
+  targetUrl         String   @map("target_url")
+  
+  isActive          Boolean  @default(true) @map("is_active")
+  dailyLimit        Int?     @map("daily_limit")
+  lifetimeLimit     Int?     @map("lifetime_limit")
+  
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  
+  completions       OfferCompletion[]
+  
+  @@unique([externalId, network])
+  @@map("offers")
+}
+
+model OfferCompletion {
+  id                String                @id @default(uuid())
+  userId            String                @map("user_id")
+  offerId           String                @map("offer_id")
+  
+  transactionId     String                @unique @map("transaction_id")
+  earnedCredits     Decimal               @map("earned_credits") @db.Decimal(12, 2)
+  status            OfferCompletionStatus @default(PENDING)
+  
+  // Tracking
+  ipAddress         String?               @map("ip_address")
+  deviceFingerprint String?               @map("device_fingerprint")
+  userAgent         String?               @map("user_agent")
+  
+  // Postback data
+  postbackData      Json?                 @map("postback_data")
+  
+  completedAt       DateTime              @default(now()) @map("completed_at")
+  verifiedAt        DateTime?             @map("verified_at")
+  
+  user              User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  offer             Offer                 @relation(fields: [offerId], references: [id])
+  
+  @@index([userId, completedAt])
+  @@index([offerId])
+  @@map("offer_completions")
+}
+
+// ==================== MARKETPLACE ====================
+
+model Listing {
+  id              String        @id @default(uuid())
+  userId          String        @map("user_id")
+  
+  title           String
+  description     String?
+  price           Decimal       @db.Decimal(12, 2)
+  currency        String        @default("PKR")
+  
+  category        String
+  subcategory     String?
+  condition       String?
+  
+  images          String[]      @default([])
+  location        String?
+  city            String?
+  phone           String?
+  
+  status          ListingStatus @default(DRAFT)
+  viewCount       Int           @default(0) @map("view_count")
+  
+  // Premium Features
+  isFeatured      Boolean       @default(false) @map("is_featured")
+  isUrgent        Boolean       @default(false) @map("is_urgent")
+  featuredUntil   DateTime?     @map("featured_until")
+  boostLevel      Int           @default(0) @map("boost_level")
+  
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+  expiresAt       DateTime?     @map("expires_at")
+  
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  boosts          ListingBoost[]
+  
+  @@index([category, status])
+  @@index([city, status])
+  @@map("listings")
+}
+
+model ListingBoost {
+  id            String   @id @default(uuid())
+  listingId     String   @map("listing_id")
+  transactionId String   @unique @map("transaction_id")
+  
+  boostType     String   @map("boost_type") // feature, boost, urgent
+  boostLevel    Int      @map("boost_level")
+  creditsSpent  Decimal  @map("credits_spent") @db.Decimal(12, 2)
+  
+  startsAt      DateTime @map("starts_at")
+  endsAt        DateTime @map("ends_at")
+  
+  createdAt     DateTime @default(now()) @map("created_at")
+  
+  listing       Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  transaction   Transaction @relation(fields: [transactionId], references: [id])
+  
+  @@map("listing_boosts")
+}
+
+// ==================== ANTI-FRAUD ====================
+
+model Device {
+  id              String   @id @default(uuid())
+  userId          String   @map("user_id")
+  
+  fingerprint     String
+  ipAddress       String?  @map("ip_address")
+  userAgent       String?  @map("user_agent")
+  
+  offerCountToday Int      @default(0) @map("offer_count_today")
+  lastCountReset  DateTime @default(now()) @map("last_count_reset")
+  lastActivity    DateTime @default(now()) @map("last_activity")
+  
+  isTrusted       Boolean  @default(false) @map("is_trusted")
+  isBlocked       Boolean  @default(false) @map("is_blocked")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, fingerprint])
+  @@map("devices")
+}
+
+model FraudEvent {
+  id          String        @id @default(uuid())
+  userId      String?       @map("user_id")
+  
+  eventType   String        @map("event_type")
+  severity    FraudSeverity
+  
+  ipAddress   String?       @map("ip_address")
+  fingerprint String?
+  
+  details     Json?
+  actionTaken String?       @map("action_taken")
+  
+  createdAt   DateTime      @default(now()) @map("created_at")
+  
+  user        User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  @@index([userId, createdAt])
+  @@index([eventType, severity])
+  @@map("fraud_events")
+}
+
+// ==================== WITHDRAWALS ====================
+
+model WithdrawalRequest {
+  id              String           @id @default(uuid())
+  userId          String           @map("user_id")
+  
+  amount          Decimal          @db.Decimal(12, 2)
+  fee             Decimal          @default(0) @db.Decimal(12, 2)
+  netAmount       Decimal          @map("net_amount") @db.Decimal(12, 2)
+  
+  paymentMethod   String           @map("payment_method") // jazzcash, easypaisa, bank
+  paymentDetails  Json             @map("payment_details")
+  
+  status          WithdrawalStatus @default(PENDING)
+  reviewedBy      String?          @map("reviewed_by")
+  reviewNotes     String?          @map("review_notes")
+  
+  requestedAt     DateTime         @default(now()) @map("requested_at")
+  processedAt     DateTime?        @map("processed_at")
+  
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId, status])
+  @@map("withdrawal_requests")
+}
+
+// ==================== PLATFORM SETTINGS ====================
+
+model PlatformSetting {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  value       Json
+  description String?
+  
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  
+  @@map("platform_settings")
+}
+
+// ==================== AD MONETIZATION SYSTEM ====================
+
+// Ad Networks Configuration (AdSense, CPA networks, sponsors)
+model AdNetwork {
+  id                String        @id @default(uuid())
+  
+  name              String        @unique
+  type              AdNetworkType
+  displayName       String        @map("display_name")
+  
+  // API Configuration
+  apiEndpoint       String?       @map("api_endpoint")
+  apiKey            String?       @map("api_key")
+  secretKey         String?       @map("secret_key")
+  publisherId       String?       @map("publisher_id")
+  
+  // Postback Configuration
+  postbackUrl       String?       @map("postback_url")
+  postbackSecret    String?       @map("postback_secret")
+  postbackMethod    String        @default("GET") @map("postback_method")
+  
+  // Revenue Split (advertiser pays X, platform takes Y%, user gets Z%)
+  defaultUserSplit  Decimal       @default(0.70) @map("default_user_split") @db.Decimal(4, 2)
+  defaultPlatformSplit Decimal    @default(0.30) @map("default_platform_split") @db.Decimal(4, 2)
+  
+  // Rate Limits
+  maxDailyImpressions Int?        @map("max_daily_impressions")
+  maxDailyClicks    Int?          @map("max_daily_clicks")
+  minViewDuration   Int?          @map("min_view_duration") // seconds
+  
+  // Status
+  isActive          Boolean       @default(true) @map("is_active")
+  isTestMode        Boolean       @default(false) @map("is_test_mode")
+  
+  metadata          Json?
+  
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  
+  adUnits           AdUnit[]
+  adEvents          AdEvent[]
+  rewardClaims      RewardClaim[]
+  payoutRecords     NetworkPayout[]
+  
+  @@map("ad_networks")
+}
+
+// Ad Units (specific placements/offers from networks)
+model AdUnit {
+  id                String        @id @default(uuid())
+  networkId         String        @map("network_id")
+  
+  externalId        String        @map("external_id")
+  name              String
+  type              AdUnitType
+  
+  // Display Info
+  title             String
+  description       String?
+  iconUrl           String?       @map("icon_url")
+  instructions      String?
+  
+  // Payout Configuration
+  payoutAmount      Decimal       @map("payout_amount") @db.Decimal(12, 2)
+  payoutCurrency    String        @default("USD") @map("payout_currency")
+  userPayout        Decimal       @map("user_payout") @db.Decimal(12, 2)
+  platformPayout    Decimal       @map("platform_payout") @db.Decimal(12, 2)
+  
+  // Targeting
+  category          String?
+  countries         String[]      @default([])
+  minAge            Int?          @map("min_age")
+  
+  // Limits
+  dailyLimit        Int?          @map("daily_limit")
+  userLifetimeLimit Int?          @map("user_lifetime_limit")
+  
+  // Tracking
+  targetUrl         String?       @map("target_url")
+  trackingParams    Json?         @map("tracking_params")
+  
+  // Validation Requirements
+  requiresView      Boolean       @default(true) @map("requires_view")
+  requiresClick     Boolean       @default(false) @map("requires_click")
+  requiresCompletion Boolean      @default(true) @map("requires_completion")
+  minViewDuration   Int           @default(5) @map("min_view_duration") // seconds
+  
+  // Disclaimer (for ad policy compliance)
+  disclaimer        String?       @default("This is a sponsored offer. Complete the required action to earn credits.")
+  isSponsored       Boolean       @default(true) @map("is_sponsored")
+  
+  isActive          Boolean       @default(true) @map("is_active")
+  
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  
+  network           AdNetwork     @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  adEvents          AdEvent[]
+  rewardClaims      RewardClaim[]
+  
+  @@unique([networkId, externalId])
+  @@index([type, isActive])
+  @@map("ad_units")
+}
+
+// Ad Events (view, click, completion tracking)
+model AdEvent {
+  id                String        @id @default(uuid())
+  userId            String        @map("user_id")
+  adUnitId          String        @map("ad_unit_id")
+  networkId         String        @map("network_id")
+  
+  eventType         AdEventType   @map("event_type")
+  sessionId         String        @map("session_id") // Groups view→click→complete flow
+  
+  // Timing (for fraud detection)
+  eventTime         DateTime      @default(now()) @map("event_time")
+  viewDuration      Int?          @map("view_duration") // seconds
+  clickToComplete   Int?          @map("click_to_complete") // seconds
+  
+  // Tracking Data
+  ipAddress         String?       @map("ip_address")
+  deviceFingerprint String?       @map("device_fingerprint")
+  userAgent         String?       @map("user_agent")
+  referrer          String?
+  
+  // Validation
+  isValid           Boolean       @default(false) @map("is_valid")
+  validatedAt       DateTime?     @map("validated_at")
+  validationReason  String?       @map("validation_reason")
+  
+  // Server-Side Verification
+  serverVerified    Boolean       @default(false) @map("server_verified")
+  networkConfirmed  Boolean       @default(false) @map("network_confirmed")
+  
+  metadata          Json?
+  
+  adUnit            AdUnit        @relation(fields: [adUnitId], references: [id], onDelete: Cascade)
+  network           AdNetwork     @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  rewardClaim       RewardClaim?
+  
+  @@index([userId, eventType, eventTime])
+  @@index([sessionId])
+  @@index([adUnitId, eventType])
+  @@map("ad_events")
+}
+
+// Reward Lifecycle (pending → confirmed → credited → paid)
+model RewardClaim {
+  id                String        @id @default(uuid())
+  userId            String        @map("user_id")
+  adUnitId          String        @map("ad_unit_id")
+  networkId         String        @map("network_id")
+  adEventId         String?       @unique @map("ad_event_id")
+  
+  // External References
+  externalTransactionId String?   @unique @map("external_transaction_id")
+  sessionId         String        @map("session_id")
+  
+  // Reward Amounts
+  grossAmount       Decimal       @map("gross_amount") @db.Decimal(12, 2)
+  platformCut       Decimal       @map("platform_cut") @db.Decimal(12, 2)
+  userAmount        Decimal       @map("user_amount") @db.Decimal(12, 2)
+  
+  // Status Lifecycle
+  status            RewardStatus  @default(PENDING)
+  
+  // Status History (for audit trail)
+  pendingAt         DateTime      @default(now()) @map("pending_at")
+  validatingAt      DateTime?     @map("validating_at")
+  confirmedAt       DateTime?     @map("confirmed_at")
+  creditedAt        DateTime?     @map("credited_at")
+  rejectedAt        DateTime?     @map("rejected_at")
+  clawedBackAt      DateTime?     @map("clawed_back_at")
+  
+  // Rejection/Clawback Reason
+  rejectionReason   String?       @map("rejection_reason")
+  
+  // Verification Data
+  networkPostbackData Json?       @map("network_postback_data")
+  fraudCheckResults Json?         @map("fraud_check_results")
+  
+  // Wallet Transaction (when credited)
+  walletTransactionId String?     @map("wallet_transaction_id")
+  
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  
+  adUnit            AdUnit        @relation(fields: [adUnitId], references: [id])
+  network           AdNetwork     @relation(fields: [networkId], references: [id])
+  adEvent           AdEvent?      @relation(fields: [adEventId], references: [id])
+  
+  @@index([userId, status])
+  @@index([status, createdAt])
+  @@index([networkId, status])
+  @@map("reward_claims")
+}
+
+// Network Payouts (for reconciliation with ad networks)
+model NetworkPayout {
+  id                String        @id @default(uuid())
+  networkId         String        @map("network_id")
+  
+  // Payout Period
+  periodStart       DateTime      @map("period_start")
+  periodEnd         DateTime      @map("period_end")
+  
+  // Amounts
+  grossRevenue      Decimal       @map("gross_revenue") @db.Decimal(12, 2)
+  platformRevenue   Decimal       @map("platform_revenue") @db.Decimal(12, 2)
+  userPayouts       Decimal       @map("user_payouts") @db.Decimal(12, 2)
+  
+  // Stats
+  totalImpressions  Int           @map("total_impressions")
+  totalClicks       Int           @map("total_clicks")
+  totalCompletions  Int           @map("total_completions")
+  validCompletions  Int           @map("valid_completions")
+  rejectedCompletions Int         @map("rejected_completions")
+  
+  // Reconciliation
+  networkReportedAmount Decimal?  @map("network_reported_amount") @db.Decimal(12, 2)
+  discrepancy       Decimal?      @db.Decimal(12, 2)
+  isReconciled      Boolean       @default(false) @map("is_reconciled")
+  reconciledAt      DateTime?     @map("reconciled_at")
+  
+  notes             String?
+  
+  createdAt         DateTime      @default(now()) @map("created_at")
+  
+  network           AdNetwork     @relation(fields: [networkId], references: [id])
+  
+  @@unique([networkId, periodStart, periodEnd])
+  @@index([networkId, periodStart])
+  @@map("network_payouts")
+}
+
+// Rate Limiting Tracking
+model RateLimitEntry {
+  id                String        @id @default(uuid())
+  
+  identifier        String        // userId, IP, or device fingerprint
+  identifierType    String        @map("identifier_type") // "user", "ip", "device"
+  action            String        // "ad_view", "ad_click", "reward_claim"
+  
+  count             Int           @default(1)
+  windowStart       DateTime      @map("window_start")
+  windowEnd         DateTime      @map("window_end")
+  
+  @@unique([identifier, identifierType, action, windowStart])
+  @@index([identifier, action, windowStart])
+  @@map("rate_limit_entries")
+}
+
+// ==================== TRAFFIC ANALYTICS ====================
+
+// Page Views for traffic analysis
+model PageView {
+  id                String        @id @default(uuid())
+  
+  // Page identification
+  pagePath          String        @map("page_path")
+  pageType          String        @map("page_type") // "home", "earn", "marketplace", "listing", "offer"
+  
+  // User context (optional for anonymous)
+  userId            String?       @map("user_id")
+  sessionId         String        @map("session_id")
+  
+  // Traffic fingerprinting
+  ipAddress         String?       @map("ip_address")
+  deviceFingerprint String?       @map("device_fingerprint")
+  userAgent         String?       @map("user_agent")
+  referrer          String?
+  
+  // Timing data
+  viewedAt          DateTime      @default(now()) @map("viewed_at")
+  timeOnPage        Int?          @map("time_on_page") // seconds, updated on exit
+  
+  // Quality signals
+  scrollDepth       Int?          @map("scroll_depth") // percentage 0-100
+  clickCount        Int           @default(0) @map("click_count")
+  isBot             Boolean       @default(false) @map("is_bot")
+  
+  @@index([pageType, viewedAt])
+  @@index([userId, viewedAt])
+  @@index([sessionId])
+  @@index([ipAddress, viewedAt])
+  @@map("page_views")
+}
+
+// Traffic Quality Scores (per user/IP/device)
+model TrafficQualityScore {
+  id                String        @id @default(uuid())
+  
+  identifier        String        // userId, IP, or device fingerprint
+  identifierType    String        @map("identifier_type") // "user", "ip", "device"
+  
+  // Quality metrics (0-100, higher = better quality)
+  overallScore      Int           @default(50) @map("overall_score")
+  engagementScore   Int           @default(50) @map("engagement_score") // Based on time on page, scroll depth
+  behaviorScore     Int           @default(50) @map("behavior_score") // Based on click patterns, timing
+  conversionScore   Int           @default(50) @map("conversion_score") // Based on ad completion rate
+  
+  // Flags
+  highRiskPatterns  String[]      @default([]) @map("high_risk_patterns") // List of detected patterns
+  
+  // Stats
+  totalPageViews    Int           @default(0) @map("total_page_views")
+  totalAdViews      Int           @default(0) @map("total_ad_views")
+  totalAdClicks     Int           @default(0) @map("total_ad_clicks")
+  totalCompletions  Int           @default(0) @map("total_completions")
+  totalRewards      Int           @default(0) @map("total_rewards")
+  
+  // Timestamps
+  firstSeen         DateTime      @default(now()) @map("first_seen")
+  lastSeen          DateTime      @default(now()) @map("last_seen")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  
+  @@unique([identifier, identifierType])
+  @@index([overallScore])
+  @@map("traffic_quality_scores")
+}
+
+// Daily Analytics Aggregates (for fast dashboard queries)
+model DailyAnalytics {
+  id                String        @id @default(uuid())
+  
+  date              DateTime      @db.Date
+  networkId         String?       @map("network_id") // null = platform-wide
+  
+  // Traffic Metrics
+  pageViews         Int           @default(0) @map("page_views")
+  uniqueVisitors    Int           @default(0) @map("unique_visitors")
+  newUsers          Int           @default(0) @map("new_users")
+  
+  // Ad Metrics
+  adImpressions     Int           @default(0) @map("ad_impressions")
+  adClicks          Int           @default(0) @map("ad_clicks")
+  adCompletions     Int           @default(0) @map("ad_completions")
+  
+  // Conversion Metrics
+  clickThroughRate  Decimal       @default(0) @map("click_through_rate") @db.Decimal(5, 4) // e.g., 0.0234
+  completionRate    Decimal       @default(0) @map("completion_rate") @db.Decimal(5, 4)
+  rewardRate        Decimal       @default(0) @map("reward_rate") @db.Decimal(5, 4) // Rewards/Completions
+  
+  // Revenue Metrics
+  grossRevenue      Decimal       @default(0) @map("gross_revenue") @db.Decimal(12, 2)
+  platformRevenue   Decimal       @default(0) @map("platform_revenue") @db.Decimal(12, 2)
+  userPayouts       Decimal       @default(0) @map("user_payouts") @db.Decimal(12, 2)
+  
+  // Quality Metrics
+  avgTrafficScore   Decimal       @default(50) @map("avg_traffic_score") @db.Decimal(5, 2)
+  botTrafficPercent Decimal       @default(0) @map("bot_traffic_percent") @db.Decimal(5, 2)
+  
+  // Fraud Metrics
+  fraudEventsCount  Int           @default(0) @map("fraud_events_count")
+  rejectedRewards   Int           @default(0) @map("rejected_rewards")
+  clawedBackAmount  Decimal       @default(0) @map("clawed_back_amount") @db.Decimal(12, 2)
+  
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  
+  @@unique([date, networkId])
+  @@index([date])
+  @@index([networkId, date])
+  @@map("daily_analytics")
+}

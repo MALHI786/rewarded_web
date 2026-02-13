@@ -1,0 +1,583 @@
+# Rewarded Web Platform with Marketplace - Implementation Plan
+
+A complete, safe, and legal rewarded platform integrated with an OLX-style marketplace.
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart TB
+    subgraph Client["Frontend (Next.js)"]
+        UI[User Interface]
+        Auth[Auth Pages]
+        Marketplace[Marketplace]
+        Rewards[Rewards Dashboard]
+        Wallet[Wallet]
+        Admin[Admin Panel]
+    end
+
+    subgraph Backend["Backend (NestJS)"]
+        API[REST API]
+        AuthMod[Auth Module]
+        RewardMod[Rewards Module]
+        WalletMod[Wallet Module]
+        MarketMod[Marketplace Module]
+        AdminMod[Admin Module]
+        FraudMod[Anti-Fraud Module]
+    end
+
+    subgraph External["External Services"]
+        CPA[CPA Networks]
+        OAuth[Google OAuth]
+        Payment[Payment Gateways]
+        Email[Email Service]
+    end
+
+    subgraph Data["Data Layer"]
+        DB[(PostgreSQL)]
+        Redis[(Redis Cache)]
+    end
+
+    Client --> API
+    API --> AuthMod & RewardMod & WalletMod & MarketMod & AdminMod
+    AuthMod --> OAuth & Email
+    RewardMod --> CPA
+    WalletMod --> Payment
+    FraudMod --> Redis
+    Backend --> DB & Redis
+```
+
+---
+
+## Tech Stack Justification
+
+| Layer | Technology | Justification |
+|-------|------------|---------------|
+| **Frontend** | Next.js 14 | SSR for SEO, API routes, excellent DX, TypeScript support |
+| **Backend** | NestJS | Enterprise-grade, modular, built-in validation, TypeScript |
+| **Database** | PostgreSQL | ACID compliance, JSON support, excellent for transactions |
+| **Cache** | Redis | Rate limiting, session management, real-time fraud checks |
+| **Auth** | Passport.js + JWT | Industry standard, flexible strategies |
+| **Payments** | JazzCash/Easypaisa APIs | Local payment support for Pakistan market |
+| **Hosting** | DigitalOcean Droplet | Cost-effective, predictable pricing, full control |
+
+---
+
+## Folder Structure
+
+```
+olx-rewards-platform/
+├── frontend/                    # Next.js Application
+│   ├── src/
+│   │   ├── app/                # App Router pages
+│   │   │   ├── (auth)/         # Auth routes
+│   │   │   ├── (dashboard)/    # User dashboard
+│   │   │   ├── (marketplace)/  # Marketplace pages
+│   │   │   ├── (admin)/        # Admin panel
+│   │   │   └── api/            # API routes (BFF)
+│   │   ├── components/         # Reusable components
+│   │   ├── hooks/              # Custom hooks
+│   │   ├── lib/                # Utilities
+│   │   ├── stores/             # Zustand stores
+│   │   └── types/              # TypeScript types
+│   └── public/                 # Static assets
+│
+├── backend/                     # NestJS Application
+│   ├── src/
+│   │   ├── modules/
+│   │   │   ├── auth/           # Authentication
+│   │   │   ├── users/          # User management
+│   │   │   ├── rewards/        # Reward system
+│   │   │   ├── wallet/         # Wallet & transactions
+│   │   │   ├── marketplace/    # Listings
+│   │   │   ├── admin/          # Admin operations
+│   │   │   └── fraud/          # Anti-fraud
+│   │   ├── common/             # Shared utilities
+│   │   ├── guards/             # Auth guards
+│   │   ├── interceptors/       # Request interceptors
+│   │   └── database/           # DB config & migrations
+│   └── prisma/                 # Prisma schema & migrations
+│
+├── shared/                      # Shared types/constants
+├── docs/                        # Documentation
+│   ├── legal/                  # Terms, Privacy, Policies
+│   └── api/                    # API documentation
+└── docker-compose.yml          # Development environment
+```
+
+---
+
+## Database Schema
+
+```mermaid
+erDiagram
+    users ||--o{ wallets : has
+    users ||--o{ listings : creates
+    users ||--o{ offer_completions : completes
+    users ||--o{ fraud_events : triggers
+    users ||--o{ devices : registers
+    
+    wallets ||--o{ transactions : contains
+    
+    offers ||--o{ offer_completions : has
+    
+    listings ||--o{ listing_boosts : has
+    
+    users {
+        uuid id PK
+        string email UK
+        string password_hash
+        string phone
+        boolean email_verified
+        boolean phone_verified
+        enum role "user/admin"
+        string status "active/suspended/banned"
+        timestamp created_at
+        timestamp updated_at
+    }
+    
+    wallets {
+        uuid id PK
+        uuid user_id FK
+        decimal credits_balance
+        decimal pending_balance
+        decimal lifetime_earned
+        decimal lifetime_withdrawn
+        timestamp updated_at
+    }
+    
+    transactions {
+        uuid id PK
+        uuid wallet_id FK
+        enum type "credit/debit/withdrawal/purchase"
+        decimal amount
+        string reference_type
+        uuid reference_id
+        string status "pending/completed/failed/reversed"
+        jsonb metadata
+        timestamp created_at
+    }
+    
+    offers {
+        uuid id PK
+        string external_id
+        string network "adgate/offertoro/etc"
+        string title
+        text description
+        decimal payout_advertiser
+        decimal payout_user
+        decimal payout_platform
+        string category
+        string requirements
+        string target_url
+        boolean is_active
+        integer daily_limit
+        integer lifetime_limit
+        timestamp created_at
+    }
+    
+    offer_completions {
+        uuid id PK
+        uuid user_id FK
+        uuid offer_id FK
+        string transaction_id UK
+        decimal earned_credits
+        string status "pending/approved/rejected"
+        string ip_address
+        string device_fingerprint
+        jsonb postback_data
+        timestamp completed_at
+        timestamp verified_at
+    }
+    
+    listings {
+        uuid id PK
+        uuid user_id FK
+        string title
+        text description
+        decimal price
+        string category
+        string[] images
+        string location
+        string status "draft/active/sold/expired"
+        boolean is_featured
+        timestamp featured_until
+        integer boost_level
+        timestamp created_at
+        timestamp expires_at
+    }
+    
+    listing_boosts {
+        uuid id PK
+        uuid listing_id FK
+        uuid transaction_id FK
+        integer boost_level
+        decimal credits_spent
+        timestamp starts_at
+        timestamp ends_at
+    }
+    
+    devices {
+        uuid id PK
+        uuid user_id FK
+        string fingerprint UK
+        string ip_address
+        string user_agent
+        integer offer_count_today
+        timestamp last_activity
+        timestamp created_at
+    }
+    
+    fraud_events {
+        uuid id PK
+        uuid user_id FK
+        string event_type
+        string severity "low/medium/high/critical"
+        jsonb details
+        string action_taken
+        timestamp created_at
+    }
+    
+    withdrawal_requests {
+        uuid id PK
+        uuid user_id FK
+        uuid wallet_id FK
+        decimal amount
+        string payment_method
+        jsonb payment_details
+        string status "pending/approved/rejected/completed"
+        string reviewed_by
+        text review_notes
+        timestamp requested_at
+        timestamp processed_at
+    }
+```
+
+---
+
+## API Endpoints Design
+
+### Authentication
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/auth/register` | Register with email/password |
+| POST | `/auth/login` | Login and receive JWT |
+| POST | `/auth/google` | Google OAuth login |
+| POST | `/auth/verify-email` | Verify email with token |
+| POST | `/auth/resend-verification` | Resend verification email |
+| POST | `/auth/forgot-password` | Request password reset |
+| POST | `/auth/reset-password` | Reset password with token |
+| POST | `/auth/refresh` | Refresh access token |
+| POST | `/auth/logout` | Invalidate refresh token |
+
+### Rewards
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/offers` | List available offers |
+| GET | `/offers/:id` | Get offer details |
+| POST | `/offers/:id/start` | Start offer (tracking) |
+| POST | `/postback/:network` | CPA postback handler |
+| GET | `/rewards/history` | User's reward history |
+| GET | `/rewards/stats` | User's earning statistics |
+
+### Wallet
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/wallet` | Get wallet balance |
+| GET | `/wallet/transactions` | Transaction history |
+| POST | `/wallet/withdraw` | Request withdrawal |
+| GET | `/wallet/withdrawals` | Withdrawal requests |
+
+### Marketplace
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/listings` | Browse listings |
+| GET | `/listings/:id` | Get listing details |
+| POST | `/listings` | Create listing |
+| PUT | `/listings/:id` | Update listing |
+| DELETE | `/listings/:id` | Delete listing |
+| POST | `/listings/:id/feature` | Feature listing (credits) |
+| POST | `/listings/:id/boost` | Boost listing (credits) |
+| GET | `/listings/my` | User's own listings |
+
+### Admin
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/admin/users` | List all users |
+| GET | `/admin/users/:id` | User details + history |
+| PUT | `/admin/users/:id/status` | Update user status |
+| GET | `/admin/withdrawals` | Pending withdrawals |
+| PUT | `/admin/withdrawals/:id` | Approve/reject withdrawal |
+| GET | `/admin/offers` | Manage offers |
+| GET | `/admin/fraud` | Fraud events dashboard |
+| GET | `/admin/analytics` | Platform analytics |
+
+---
+
+## Core Business Logic
+
+### 70/30 Revenue Split
+```typescript
+// Reward calculation when CPA postback received
+function calculateRewardSplit(advertiserPayout: number) {
+  const PLATFORM_SHARE = 0.30; // 30%
+  const USER_SHARE = 0.70;     // 70%
+  
+  return {
+    userCredits: advertiserPayout * USER_SHARE,
+    platformRevenue: advertiserPayout * PLATFORM_SHARE,
+    totalPayout: advertiserPayout
+  };
+}
+```
+
+### Postback Handler Flow
+```typescript
+// Secure postback verification
+async function handlePostback(network: string, params: PostbackParams) {
+  // 1. Verify signature/secret
+  if (!verifyNetworkSignature(network, params)) {
+    throw new UnauthorizedException('Invalid postback signature');
+  }
+  
+  // 2. Check for duplicate transaction
+  const existing = await findCompletionByTransactionId(params.transactionId);
+  if (existing) return { status: 'duplicate' };
+  
+  // 3. Validate user and offer
+  const user = await findUserBySubId(params.subId);
+  const offer = await findOfferByExternalId(params.offerId);
+  
+  // 4. Fraud checks
+  const fraudResult = await runFraudChecks(user, params);
+  if (fraudResult.blocked) {
+    await logFraudEvent(user.id, fraudResult);
+    return { status: 'blocked', reason: fraudResult.reason };
+  }
+  
+  // 5. Calculate and credit rewards
+  const split = calculateRewardSplit(params.payout);
+  await creditUserWallet(user.id, split.userCredits, {
+    type: 'offer_completion',
+    offerId: offer.id,
+    transactionId: params.transactionId
+  });
+  
+  return { status: 'success', credited: split.userCredits };
+}
+```
+
+---
+
+## Anti-Fraud System
+
+### Fraud Detection Rules
+| Rule | Action | Severity |
+|------|--------|----------|
+| Same IP > 3 completions/day | Block + Flag | Medium |
+| Same device > 5 completions/day | Block + Flag | High |
+| New account + high earnings | Manual review | Medium |
+| VPN/Proxy detected | Block offer start | High |
+| Multiple accounts same device | Suspend all | Critical |
+| Abnormal completion speed | Reject + Review | Medium |
+
+### Implementation
+```typescript
+class FraudDetectionService {
+  async runFraudChecks(user: User, completion: OfferCompletion): Promise<FraudResult> {
+    const checks = await Promise.all([
+      this.checkIPLimit(completion.ipAddress),
+      this.checkDeviceLimit(completion.deviceFingerprint),
+      this.checkVelocity(user.id),
+      this.checkProxyVPN(completion.ipAddress),
+      this.checkDeviceLinking(user.id, completion.deviceFingerprint)
+    ]);
+    
+    const failedChecks = checks.filter(c => !c.passed);
+    
+    if (failedChecks.length > 0) {
+      const highestSeverity = this.getHighestSeverity(failedChecks);
+      return {
+        blocked: highestSeverity >= Severity.MEDIUM,
+        reason: failedChecks.map(c => c.reason).join('; '),
+        severity: highestSeverity,
+        requiresReview: highestSeverity >= Severity.HIGH
+      };
+    }
+    
+    return { blocked: false };
+  }
+}
+```
+
+---
+
+## Security Measures
+
+### Rate Limiting Configuration
+```typescript
+// Different limits per endpoint type
+const rateLimits = {
+  auth: { windowMs: 15 * 60 * 1000, max: 5 },     // 5 per 15 min
+  api: { windowMs: 60 * 1000, max: 100 },         // 100 per min
+  postback: { windowMs: 1000, max: 50 },          // 50 per sec
+  withdrawal: { windowMs: 24 * 60 * 60 * 1000, max: 3 } // 3 per day
+};
+```
+
+### Security Headers
+- Helmet.js for security headers
+- CORS restricted to frontend domain
+- CSRF protection on state-changing endpoints
+- Request validation with class-validator
+
+---
+
+## Legal Documents
+
+### [DESIGN] Terms & Conditions
+Key sections to include:
+- Platform purpose and credit-based rewards
+- Eligibility (age, jurisdiction)
+- Prohibited activities (fraud, automation)
+- Credit redemption rules
+- Account termination rights
+- Limitation of liability
+
+### [DESIGN] Privacy Policy
+- Data collected (email, IP, device info)
+- Purpose of collection
+- Third-party sharing (CPA networks, payments)
+- Data retention policy
+- User rights (GDPR-aligned)
+
+### [DESIGN] Rewards Disclaimer
+- Credits are non-monetary until redeemed
+- Platform commission disclosure (30%)
+- No guarantee of earnings
+- Offer availability subject to change
+- Anti-fraud measures disclosure
+
+---
+
+## Proposed Implementation Order
+
+### Phase 1: Foundation (Week 1-2)
+#### [NEW] [frontend/](file:///e:/OLX%20Copy/frontend)
+- Next.js 14 project with App Router, Tailwind CSS, authentication pages
+
+#### [NEW] [backend/](file:///e:/OLX%20Copy/backend)
+- NestJS project with modular architecture, Prisma ORM, PostgreSQL connection
+
+#### [NEW] [backend/prisma/schema.prisma](file:///e:/OLX%20Copy/backend/prisma/schema.prisma)
+- Complete database schema with all tables defined above
+
+---
+
+### Phase 2: Authentication (Week 2-3)
+#### [NEW] [backend/src/modules/auth/](file:///e:/OLX%20Copy/backend/src/modules/auth)
+- JWT authentication with access/refresh tokens
+- Google OAuth integration
+- Email verification system
+
+---
+
+### Phase 3: Rewards System (Week 3-4)
+#### [NEW] [backend/src/modules/rewards/](file:///e:/OLX%20Copy/backend/src/modules/rewards)
+- Offer management
+- Postback handlers for CPA networks
+- 70/30 split calculation
+
+#### [NEW] [backend/src/modules/fraud/](file:///e:/OLX%20Copy/backend/src/modules/fraud)
+- Fraud detection service
+- IP/device tracking
+- Rate limiting per user
+
+---
+
+### Phase 4: Wallet & Marketplace (Week 4-5)
+#### [NEW] [backend/src/modules/wallet/](file:///e:/OLX%20Copy/backend/src/modules/wallet)
+- Credit balance management
+- Transaction logging
+- Withdrawal system
+
+#### [NEW] [backend/src/modules/marketplace/](file:///e:/OLX%20Copy/backend/src/modules/marketplace)
+- Listing CRUD operations
+- Featured/boost functionality
+- Credit spending for promotions
+
+---
+
+### Phase 5: Admin & Polish (Week 5-6)
+#### [NEW] [backend/src/modules/admin/](file:///e:/OLX%20Copy/backend/src/modules/admin)
+- Admin dashboard API
+- User management
+- Withdrawal approval
+- Fraud review system
+
+---
+
+## Verification Plan
+
+### Automated Tests
+```bash
+# Backend unit tests
+cd backend && npm run test
+
+# Backend e2e tests
+cd backend && npm run test:e2e
+
+# Frontend component tests
+cd frontend && npm run test
+```
+
+### Manual Verification
+1. **Auth Flow**: Register → Verify email → Login → Google OAuth
+2. **Rewards**: Start offer → Simulate postback → Check credits
+3. **Wallet**: View balance → Request withdrawal → Admin approval
+4. **Marketplace**: Create listing → Feature with credits → Verify visibility
+5. **Fraud**: Test rate limits → Simulate suspicious activity → Check blocking
+
+---
+
+## Deployment Checklist
+
+- [ ] Environment variables configured
+- [ ] SSL certificates installed
+- [ ] Database migrations run
+- [ ] Redis cache operational
+- [ ] Rate limiting verified
+- [ ] Email service connected
+- [ ] Payment gateway tested
+- [ ] Admin account created
+- [ ] Legal pages published
+- [ ] Monitoring/logging active
+
+---
+
+## User Review Required
+
+> [!IMPORTANT]
+> **Payment Gateway Selection**
+> This plan includes JazzCash/Easypaisa for Pakistan. Please confirm if you want:
+> - Only local payment methods
+> - International (PayPal, Stripe) as well
+> - Crypto options
+
+> [!WARNING]
+> **CPA Network Partnerships**
+> The offerwall integration requires partnerships with CPA networks. Popular options:
+> - AdGate Media
+> - OfferToro
+> - Adscend Media
+> - CPALead
+> 
+> Please confirm which network(s) you have access to or want to integrate.
+
+> [!CAUTION]
+> **Legal Review Recommended**
+> While this plan follows best practices for legal compliance, it's strongly recommended to have a legal professional review the Terms & Conditions and Privacy Policy before launch, especially regarding:
+> - Local gambling/rewards laws
+> - Data protection compliance
+> - Tax implications
